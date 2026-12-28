@@ -11,8 +11,12 @@ O que faz:
   3. Só no CSV: corrige latitude/longitude estragadas pelo Excel
      (ex.: '-1.987.577' -> '-19.87577'; '-4.378.705' -> '-43.78705').
   4. Converte data_referencia e data_escala para AAAA-MM-DD.
-  5. Separa um arquivo por dia (pela coluna data_referencia) e grava compactado em
-        data/gps-onibus-metropolitano-AAAA-MM-DD.csv.gz
+  5. Separa pela coluna data_referencia e grava compactado em data/:
+       segunda a quinta, um arquivo por dia:
+        gps-onibus-metropolitano-AAAA-MM-DD.csv.gz
+       sexta, sábado e domingo, um arquivo só:
+        gps-onibus-metropolitano-AAAA-MM-DD-a-AAAA-MM-DD.csv.gz
+       (se faltar um dos 3 dias no que foi recebido, os outros ficam separados e o script avisa)
   6. Mostra um resumo e PARA se houver problema.
 
 Uso (raiz do repositório, venv ativado):
@@ -33,11 +37,14 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import zipfile
 from pathlib import Path
 
 import pandas as pd
+
+from gps_comum import chave_grupo, fim_de_semana
 
 COLUNAS = [
     "data_referencia", "cod_linha", "nome_atendimento", "consorcio", "posicao", "sentido",
@@ -236,10 +243,13 @@ def main():
                             pasta.mkdir(parents=True, exist_ok=True)
                             (pasta / ".gitkeep").touch()
                             final = pasta / f"{PREFIXO}-{dia}.csv.gz"
-                            if final.exists() and not args.substituir:
-                                sys.exit(f"ERRO: {final} já existe. Use --substituir para refazer esse dia.")
+                            fds = fim_de_semana(dia)
+                            existente = pasta / f"{PREFIXO}-{chave_grupo(fds)}.csv.gz" if fds else final
+                            if existente.exists() and not args.substituir:
+                                sys.exit(f"ERRO: {existente} já existe. Use --substituir para refazer esse dia.")
                             parcial = final.with_name(final.name + ".parcial")
-                            gz = gzip.open(parcial, "wt", encoding="utf-8", newline="", compresslevel=6)
+                            gz = gzip.open(parcial, "wt", encoding="utf-8", newline="",
+                                           compresslevel=1 if fds else 6)
                             gz.write(";".join(COLUNAS) + "\n")
                             saidas[dia] = (gz, final, parcial)
                             contagem[dia] = 0
@@ -277,11 +287,42 @@ def main():
                  "Nada foi gravado. Verifique o arquivo com o órgão "
                  "(ou rode de novo com --forcar se tiver certeza).")
 
-    for _, final, parcial in saidas.values():
-        os.replace(parcial, final)
-    print("\nArquivos prontos:")
+    # ---------- sexta, sábado e domingo em um arquivo só ----------
+    prontos, incompletos = {}, []       # arquivo final -> parciais que o formam
     for dia in sorted(saidas):
-        final = saidas[dia][1]
+        _, final, parcial = saidas[dia]
+        fds = fim_de_semana(dia)
+        if fds and all(d in saidas for d in fds):
+            final = final.with_name(f"{PREFIXO}-{chave_grupo(fds)}.csv.gz")
+        elif fds:
+            incompletos.append(dia)
+        prontos.setdefault(final, []).append(parcial)
+    repetidos = [f.name for f in prontos if f.exists()]
+    if repetidos and not args.substituir:
+        for _, _, parcial in saidas.values():
+            Path(parcial).unlink(missing_ok=True)
+        sys.exit(f"ERRO: já existe em data/: {', '.join(repetidos)}. Use --substituir para refazer.")
+    for final, parciais in prontos.items():
+        if len(parciais) == 1:
+            os.replace(parciais[0], final)
+            continue
+        print(f"\nJuntando sexta, sábado e domingo em {final.name} ...", flush=True)
+        junto = final.with_name(final.name + ".parcial")
+        with gzip.open(junto, "wb", compresslevel=6) as saida:
+            for i, parcial in enumerate(parciais):
+                with gzip.open(parcial, "rb") as entrada:
+                    cabecalho = entrada.readline()
+                    if i == 0:
+                        saida.write(cabecalho)
+                    shutil.copyfileobj(entrada, saida, 1024 * 1024)
+        os.replace(junto, final)
+        for parcial in parciais:
+            parcial.unlink()
+    if incompletos:
+        print(f"\nATENÇÃO: fim de semana incompleto, estes dias ficaram separados: {', '.join(incompletos)}."
+              "\n  Para sair em um arquivo só, coloque sexta, sábado e domingo juntos na pasta data/.")
+    print("\nArquivos prontos:")
+    for final in prontos:
         print(f"  {final.relative_to(RAIZ)}  ({final.stat().st_size / 1e6:.1f} MB)")
     if not args.manter:
         for caminho in recebidos:

@@ -4,9 +4,11 @@ Cada registro é uma posição enviada por um veículo durante uma viagem, com a
 
 ## Como os arquivos estão organizados
 
-- **Um arquivo por dia**, chamado `gps-onibus-metropolitano-AAAA-MM-DD.csv.gz`.
+- **Segunda a quinta:** um arquivo por dia, chamado `gps-onibus-metropolitano-AAAA-MM-DD.csv.gz`.
+- **Sexta, sábado e domingo:** um arquivo só, com a data da sexta e a do domingo no nome: `gps-onibus-metropolitano-AAAA-MM-DD-a-AAAA-MM-DD.csv.gz`. A coluna `data_referencia` indica o dia de cada registro.
+- Pode haver sextas, sábados ou domingos em arquivos separados, quando os três dias não foram recebidos juntos.
 - Os arquivos são **CSV compactados (.gz)**, com separador `;` e codificação UTF-8. Para abrir, basta descompactar (7-Zip, WinRAR ou o próprio Windows 11). Python, R, QGIS e DuckDB leem o `.gz` diretamente, sem descompactar.
-- Cada dia tem de 2 a 6 milhões de linhas, aproximadamente. **O Excel abre no máximo 1.048.576 linhas**, então ele não consegue abrir um dia inteiro. Use Python, R, Power BI, QGIS ou DuckDB.
+- Cada dia tem de 2 a 6 milhões de linhas, aproximadamente. **O Excel abre no máximo 1.048.576 linhas**, então ele não consegue abrir um arquivo inteiro. Use Python, R, Power BI, QGIS ou DuckDB.
 - O recurso **lista-de-arquivos.txt** traz o link de todos os arquivos, um por linha.
 
 ## Como baixar vários dias de uma vez

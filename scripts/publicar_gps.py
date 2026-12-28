@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Publica no dados.mg os arquivos diários de GPS dos ônibus metropolitanos.
+Publica no dados.mg os arquivos de GPS dos ônibus metropolitanos.
 
 Organização no portal: UM ÚNICO CONJUNTO (gps-onibus-metropolitano), com um recurso
-por dia e um recurso lista-de-arquivos.txt com o link de todos os dias.
+por dia (segunda a quinta), um por fim de semana (sexta a domingo) e um recurso lista-de-arquivos.txt com o link de todos os dias.
 Os arquivos vão DIRETO do seu computador para o portal (dpckan); não passam pelo GitHub.
 
   1. Conferência prévia: confere tamanho (limite do portal), colunas e o que já existe
@@ -22,6 +22,9 @@ Uso (raiz do repositório, venv ativado):
   python scripts/publicar_gps.py --so 2026-09-19 --executar   # um dia só
   python scripts/publicar_gps.py --mes 2026-09 --executar     # um mês
   python scripts/publicar_gps.py --forcar --executar          # reenvia mesmo sem mudança
+  python scripts/publicar_gps.py --remover-repetidos          # simulação: dias avulsos que já estão
+                                                              # em um arquivo de sexta a domingo
+  python scripts/publicar_gps.py --remover-repetidos --executar   # EXCLUI esses dias do portal
 """
 import argparse
 import gzip
@@ -37,16 +40,20 @@ import urllib.request
 from datetime import date
 from pathlib import Path
 
+from gps_comum import chave_grupo, dias_da_chave, fim_de_semana
+
 # ------------------------------------------------------------------ configuração
 CONJUNTO = "gps-onibus-metropolitano"
 LIMITE_MB = 300             # tamanho máximo de upload aceito hoje pelo dados.mg
+DESCRICAO = ("Posições de GPS dos ônibus do transporte coletivo metropolitano da RMBH. "
+             "Segunda a quinta, um arquivo por dia; sexta a domingo, um arquivo só.")
 DIAS_SEMANA = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
                "sexta-feira", "sábado", "domingo"]
 RAIZ = Path(__file__).resolve().parent.parent
 DATAPACKAGE = RAIZ / "datapackage.json"
 PASTA_DADOS = RAIZ / "data"
 LISTA = PASTA_DADOS / "lista-de-arquivos.txt"
-PADRAO = re.compile(rf"{CONJUNTO}-(\d{{4}}-\d{{2}}-\d{{2}})\.csv\.gz$")
+PADRAO = re.compile(rf"{CONJUNTO}-(\d{{4}}-\d{{2}}-\d{{2}}(?:-a-\d{{4}}-\d{{2}}-\d{{2}})?)\.csv\.gz$")
 
 
 def carregar_env(arquivo=RAIZ / ".env"):
@@ -77,6 +84,13 @@ def api_get(acao):
         if e.code == 404:
             return None
         raise
+
+
+def api_post(acao, dados):
+    req = urllib.request.Request(f"{HOST}/api/3/action/{acao}", data=json.dumps(dados).encode("utf-8"),
+                                 headers={"Authorization": KEY, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return json.load(resp).get("result")
 
 
 def sha256(caminho):
@@ -113,7 +127,7 @@ def criar_datapackage_se_preciso():
         "profile": "data-package",
         "name": CONJUNTO,
         "title": "GPS dos ônibus metropolitanos da RMBH",
-        "description": "Posições de GPS dos ônibus do transporte coletivo metropolitano da RMBH, um arquivo por dia.",
+        "description": DESCRICAO,
         "owner_org": ORGANIZACAO,
         "keywords": ["transporte", "ônibus", "GPS", "mobilidade", "RMBH"],
         "private": "false",
@@ -127,12 +141,19 @@ def criar_datapackage_se_preciso():
 
 
 def recurso_do_dia(dia, arquivo):
-    d = date.fromisoformat(dia)
+    dias = [date.fromisoformat(d) for d in dias_da_chave(dia)]
+    if len(dias) == 1:
+        d = dias[0]
+        titulo = f"GPS - {d:%d/%m/%Y} ({DIAS_SEMANA[d.weekday()]})"
+        quando = f"em {d:%d/%m/%Y}"
+    else:
+        titulo = f"GPS - {dias[0]:%d/%m/%Y} a {dias[-1]:%d/%m/%Y} (sexta a domingo)"
+        quando = f"de {dias[0]:%d/%m/%Y} a {dias[-1]:%d/%m/%Y} (sexta, sábado e domingo)"
     return {
         "name": f"gps-{dia}",
         "path": f"data/{arquivo.name}",
-        "title": f"GPS - {d:%d/%m/%Y} ({DIAS_SEMANA[d.weekday()]})",
-        "description": f"Posições de GPS dos ônibus metropolitanos em {d:%d/%m/%Y}. CSV compactado (.gz), separador ';', UTF-8.",
+        "title": titulo,
+        "description": f"Posições de GPS dos ônibus metropolitanos {quando}. CSV compactado (.gz), separador ';', UTF-8.",
         "profile": "tabular-data-resource",
         "format": "csv",
         "compression": "gz",
@@ -148,7 +169,7 @@ def recurso_lista():
         "name": "lista-de-arquivos",
         "path": f"data/{LISTA.name}",
         "title": "Lista de arquivos (para baixar vários dias de uma vez)",
-        "description": "Link de todos os arquivos diários, um por linha. Veja na descrição do conjunto como usar.",
+        "description": "Link de todos os arquivos, um por linha. Veja na descrição do conjunto como usar.",
         "profile": "data-resource",
         "format": "txt",
         "mediatype": "text/plain",
@@ -170,6 +191,88 @@ def recursos_no_portal():
     return {nome_arquivo(r.get("url")): r for r in pacote["resources"]}
 
 
+def repetidos_no_portal(portal):
+    """Dias avulsos do portal que já estão em um arquivo de sexta a domingo publicado com sucesso."""
+    com_hash = {Path(r["path"]).name for r in ler_dp()["resources"] if r.get("hash")}
+    achados = {}
+    for arq, r in portal.items():
+        m = PADRAO.fullmatch(arq)
+        if not m or "-a-" in m.group(1) or not fim_de_semana(m.group(1)):
+            continue
+        grupo = f"{CONJUNTO}-{chave_grupo(fim_de_semana(m.group(1)))}.csv.gz"
+        if grupo in portal and grupo in com_hash:
+            achados[m.group(1)] = (r, grupo)
+    return dict(sorted(achados.items()))
+
+
+def atualizar_lista(portal):
+    """Atualiza a lista-de-arquivos.txt (e, junto, o datapackage.json) no portal."""
+    fora = {r["url"] for r, _ in repetidos_no_portal(portal).values()}
+    urls = sorted(r["url"] for n, r in portal.items() if PADRAO.fullmatch(n) and r["url"] not in fora)
+    LISTA.write_text("\n".join(urls) + "\n", encoding="utf-8")
+    dp = ler_dp()
+    dp["description"] = DESCRICAO
+    dp["resources"] = [r for r in dp["resources"] if r["name"] != "lista-de-arquivos"]
+    rec = recurso_lista()
+    remoto = portal.get(LISTA.name)
+    if remoto:
+        rec["id"] = remoto["id"]
+    dp["resources"].append(rec)
+    gravar_dp(dp)
+    print(f"\nAtualizando {LISTA.name} ({len(urls)} arquivos) ...")
+    ok = dpckan("resource", "lista-de-arquivos", "update", remoto["id"]) if remoto \
+        else dpckan("resource", "lista-de-arquivos", "create")
+    if ok and not remoto:
+        novo = (recursos_no_portal() or {}).get(LISTA.name)
+        if novo:
+            dp = ler_dp()
+            next(r for r in dp["resources"] if r["name"] == "lista-de-arquivos")["id"] = novo["id"]
+            gravar_dp(dp)
+    return ok
+
+
+def conferir_dpckan():
+    if not KEY:
+        sys.exit("ERRO: CKAN_KEY não encontrada no .env.")
+    try:
+        abriu = subprocess.run(["dpckan", "--help"], capture_output=True).returncode == 0
+    except OSError:
+        abriu = False
+    if not abriu:
+        sys.exit("ERRO: o dpckan não abriu. Nada foi publicado.\n"
+                 "Ative o venv, rode: pip install -r requirements.txt   e tente de novo.")
+
+
+def remover_repetidos(executar):
+    try:
+        portal = recursos_no_portal() or {}
+    except Exception as e:
+        sys.exit(f"ERRO ao consultar o portal: {e}")
+    achados = repetidos_no_portal(portal)
+    if not achados:
+        print("Nenhum dia repetido no portal.")
+        return
+    print("Dias avulsos que já estão em um arquivo de sexta a domingo:")
+    for dia, (r, grupo) in achados.items():
+        print(f"  {dia}: {r['url']}\n      já está em {grupo}")
+    if not executar:
+        print("SIMULAÇÃO - nada foi excluído. Para excluir do portal, rode de novo com --executar.")
+        return
+    conferir_dpckan()
+    for dia, (r, _) in achados.items():
+        try:
+            api_post("resource_delete", {"id": r["id"]})
+        except Exception as e:
+            sys.exit(f"ERRO ao excluir {dia}: {e}. Rode de novo para continuar.")
+        dp = ler_dp()
+        dp["resources"] = [x for x in dp["resources"] if x["name"] != f"gps-{dia}"]
+        gravar_dp(dp)
+        print(f"  {dia}: excluído")
+    if not atualizar_lista(recursos_no_portal() or {}):
+        sys.exit("ERRO ao atualizar a lista de arquivos. Os dias repetidos já foram excluídos.")
+    print("\nConcluído. Próximo passo: python scripts/atualizar_github.py")
+
+
 # ------------------------------------------------------------------ principal
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -177,12 +280,17 @@ def main():
     ap.add_argument("--so", metavar="AAAA-MM-DD", help="só este dia")
     ap.add_argument("--mes", metavar="AAAA-MM", help="só este mês")
     ap.add_argument("--forcar", action="store_true", help="reenvia mesmo os dias sem alteração")
+    ap.add_argument("--remover-repetidos", action="store_true",
+                    help="exclui do portal os dias avulsos que já estão em um arquivo de sexta a domingo")
     ap.add_argument("--pausa", type=int, default=3, help="segundos entre envios")
     args = ap.parse_args()
 
     if not ORGANIZACAO:
         sys.exit("ERRO: OWNER_ORG não definido (linha OWNER_ORG= no .env).")
     criar_datapackage_se_preciso()
+    if args.remover_repetidos:
+        remover_repetidos(args.executar)
+        return
     schema = json.loads((RAIZ / "schema.json").read_text(encoding="utf-8"))
     colunas = [f["name"] for f in schema["fields"]]
 
@@ -192,9 +300,10 @@ def main():
         if m:
             arquivos[m.group(1)] = f
     if args.so:
-        arquivos = {d: f for d, f in arquivos.items() if d == args.so}
+        arquivos = {d: f for d, f in arquivos.items() if args.so in dias_da_chave(d)}
     elif args.mes:
-        arquivos = {d: f for d, f in arquivos.items() if d.startswith(args.mes)}
+        arquivos = {d: f for d, f in arquivos.items() 
+                    if any(x.startswith(args.mes) for x in dias_da_chave(d))}
     if not arquivos:
         sys.exit("ERRO: nenhum arquivo para publicar em data/ (rode antes scripts/preparar_gps.py).")
 
@@ -211,6 +320,13 @@ def main():
     no_dp = {r["name"]: r for r in ler_dp()["resources"]}
     problemas, plano = [], []
     for dia, arq in arquivos.items():
+        fds = fim_de_semana(dia) if "-a-" not in dia else None
+        if fds:
+            grupo = f"{CONJUNTO}-{chave_grupo(fds)}.csv.gz"
+            if grupo in portal or (PASTA_DADOS / grupo).exists():
+                print(f"  {dia}: ignorado, já está em {grupo} "
+                      "(para corrigir, prepare sexta, sábado e domingo juntos)")
+                continue
         mb = arq.stat().st_size / 1e6
         if mb > LIMITE_MB:
             problemas.append(f"{dia}: {mb:.0f} MB, acima do limite de {LIMITE_MB} MB do portal")
@@ -244,15 +360,7 @@ def main():
     if not args.executar:
         print("SIMULAÇÃO - nada foi feito. Rode de novo com --executar.")
         return
-    if not KEY:
-        sys.exit("ERRO: CKAN_KEY não encontrada no .env.")
-    try:
-        abriu = subprocess.run(["dpckan", "--help"], capture_output=True).returncode == 0
-    except OSError:
-        abriu = False
-    if not abriu:
-        sys.exit("ERRO: o dpckan não abriu. Nada foi publicado.\n"
-                 "Ative o venv, rode: pip install -r requirements.txt   e tente de novo.")
+    conferir_dpckan()
 
     # ---------- 2. publicação ----------
     falhas = []
@@ -305,34 +413,19 @@ def main():
     gravar_dp(dp)
 
     # ---------- 3. lista de arquivos ----------
-    urls = sorted(r["url"] for n, r in portal.items() if PADRAO.fullmatch(n))
-    LISTA.write_text("\n".join(urls) + "\n", encoding="utf-8")
-    dp = ler_dp()
-    dp["resources"] = [r for r in dp["resources"] if r["name"] != "lista-de-arquivos"]
-    rec = recurso_lista()
-    remoto = portal.get(LISTA.name)
-    if remoto:
-        rec["id"] = remoto["id"]
-    dp["resources"].append(rec)
-    gravar_dp(dp)
-    print(f"\nAtualizando {LISTA.name} ({len(urls)} dias) ...")
-    ok = dpckan("resource", "lista-de-arquivos", "update", remoto["id"]) if remoto \
-        else dpckan("resource", "lista-de-arquivos", "create")
-    if not ok:
+    if not atualizar_lista(portal):
         print("   ERRO ao publicar a lista de arquivos.\n"
               "   Para tentar de novo: python scripts/publicar_gps.py --so AAAA-MM-DD --forcar --executar "
               "(com qualquer dia que esteja na pasta data/)")
-    elif not remoto:
-        novo = (recursos_no_portal() or {}).get(LISTA.name)
-        if novo:
-            dp = ler_dp()
-            next(r for r in dp["resources"] if r["name"] == "lista-de-arquivos")["id"] = novo["id"]
-            gravar_dp(dp)
 
     print(f"\nConcluído. Falhas: {', '.join(falhas) or 'nenhuma'}")
     if falhas:
         print("Rode o mesmo comando de novo: os dias que já foram publicados serão pulados.")
         return
+    sobras = repetidos_no_portal(portal)
+    if sobras:
+        print(f"ATENÇÃO: {', '.join(sobras)} estão repetidos no portal (avulsos e no arquivo de sexta a domingo).\n"
+              "  Para ver e excluir os avulsos: python scripts/publicar_gps.py --remover-repetidos")
     print("Próximo passo: python scripts/atualizar_github.py")
 
 

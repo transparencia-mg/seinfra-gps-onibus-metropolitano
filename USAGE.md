@@ -6,15 +6,17 @@ Digite os comandos no **Git Bash**. Na primeira vez, faça antes a [configuraç�
 
 **1. Abrir o projeto**
 
+Abra a pasta do projeto no Windows, clique com o botão direito em um espaço vazio, escolha **Open Git Bash here** e rode:
+
 ```bash
-cd /c/seinfra-gps-onibus-metropolitano
 . venv/Scripts/activate
 git pull
 ```
 
 **2. Copiar o arquivo recebido (`.zip`) para a pasta `data`**
 
-Copie, não mova: o script apaga essa cópia no final.
+- Copie, não mova: o script apaga essa cópia no final.
+- Não deixe o `.zip` e o `.csv` extraído dele juntos na pasta: as linhas sairiam duplicadas.
 
 **3. Preparar**
 
@@ -22,7 +24,7 @@ Copie, não mova: o script apaga essa cópia no final.
 python scripts/preparar_gps.py
 ```
 
-Confira no resumo se aparecem todos os dias esperados.
+Confira no resumo se aparecem todos os dias esperados. De segunda a quinta sai um arquivo por dia; sexta, sábado e domingo saem em **um arquivo só**. Para isso, os três dias precisam estar juntos na pasta `data` (no mesmo `.zip` ou em mais de um).
 
 **4. Publicar no dados.mg**
 
@@ -55,6 +57,10 @@ Copie o arquivo corrigido para a pasta `data` e siga os passos acima, trocando o
 python scripts/preparar_gps.py --substituir
 ```
 
+Se o dia for sexta, sábado ou domingo, o arquivo corrigido precisa ter os três dias.
+
+**Não apague arquivos direto no portal.** Para corrigir, publique de novo como acima: o link continua o mesmo.
+
 ## Se der erro
 
 | Situação | O que fazer |
@@ -62,6 +68,7 @@ python scripts/preparar_gps.py --substituir
 | `Falhas:` mostra algum dia, ou a internet caiu | Repita `python scripts/publicar_gps.py --executar`. Os dias já publicados são pulados. |
 | `já existe. Use --substituir` | O dia já foi preparado. Para refazer, use `--substituir`. |
 | `o dpckan não abriu` | `pip install -r requirements.txt` |
+| `estão repetidos no portal` | Rode `python scripts/publicar_gps.py --remover-repetidos` para conferir a lista. Com `--executar` no final, os avulsos são excluídos do portal. |
 | Erro de autorização (403) | Confira a chave no `.env` e se o seu usuário é Editor da SEINFRA no dados.mg. |
 
 ## Configuração inicial (só na primeira vez)
@@ -76,12 +83,13 @@ python scripts/preparar_gps.py --substituir
 - [Python 3.13](https://www.python.org/downloads) (marque **Add Python to PATH**)
 - [Git](https://git-scm.com/downloads)
 
-**3. Baixar o projeto** (troque o nome e o e-mail pelos seus)
+**3. Baixar o projeto**
+
+Abra o Git Bash na pasta onde quer guardar o projeto (qualquer uma) e rode, trocando o nome e o e-mail pelos seus:
 
 ```bash
 git config --global user.name "Seu Nome"
 git config --global user.email "seu.email@exemplo.mg.gov.br"
-cd /c/
 git clone https://github.com/transparencia-mg/seinfra-gps-onibus-metropolitano.git
 cd seinfra-gps-onibus-metropolitano
 python -m venv venv

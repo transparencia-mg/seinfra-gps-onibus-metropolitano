@@ -185,7 +185,7 @@ def main():
     ap.add_argument("--manter", action="store_true", help="não apaga o arquivo recebido da pasta data/")
     ap.add_argument("--substituir", action="store_true", help="refaz dias que já têm arquivo preparado")
     ap.add_argument("--forcar", action="store_true",
-                    help=f"grava mesmo com mais de {LIMITE_PROBLEMAS:.0%} de linhas com problema")
+                    help=f"grava mesmo com mais de {LIMITE_PROBLEMAS:.0%}% de linhas com problema")
     args = ap.parse_args()
 
     saidas = {}          # dia -> (arquivo gzip aberto, writer, caminho final, caminho parcial)

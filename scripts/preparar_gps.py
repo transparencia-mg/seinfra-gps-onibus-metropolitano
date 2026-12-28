@@ -4,10 +4,11 @@
 Prepara os arquivos de GPS dos ônibus metropolitanos recebidos do órgão para publicação.
 
 O que faz:
-  1. Lê o arquivo recebido (.zip com o CSV dentro, ou o próprio .csv), em partes,
-     sem carregar tudo na memória.
+  1. Lê o arquivo recebido (.zip com o CSV ou o JSON dentro, ou o próprio .csv/.json),
+     em partes, sem carregar tudo na memória. No JSON, cada viagem traz a lista de
+     detecções; cada detecção vira uma linha, com as mesmas colunas do CSV.
   2. Confere se as colunas são as esperadas.
-  3. Corrige latitude/longitude estragadas pelo Excel
+  3. Só no CSV: corrige latitude/longitude estragadas pelo Excel
      (ex.: '-1.987.577' -> '-19.87577'; '-4.378.705' -> '-43.78705').
   4. Converte data_referencia e data_escala para AAAA-MM-DD.
   5. Separa um arquivo por dia (pela coluna data_referencia) e grava compactado em
@@ -15,9 +16,13 @@ O que faz:
   6. Mostra um resumo e PARA se houver problema.
 
 Uso (raiz do repositório, venv ativado):
+  python scripts/preparar_gps.py                                    # o que estiver na pasta data/
   python scripts/preparar_gps.py "L:\\caminho\\arquivo.zip"        # um arquivo
-  python scripts/preparar_gps.py "L:\\caminho\\pasta"              # todos os .zip/.csv da pasta
+  python scripts/preparar_gps.py "L:\\caminho\\pasta"              # todos os .zip/.csv/.json da pasta
   python scripts/preparar_gps.py "arquivo.zip" --substituir         # refaz dias já preparados
+
+O arquivo recebido que estiver na pasta data/ é APAGADO no final, só se tudo deu certo
+(use --manter para não apagar). Arquivos de qualquer outra pasta nunca são apagados.
 
 Se a variável REDE_GPS estiver no .env, dá para informar só o nome do arquivo.
 """
@@ -25,7 +30,9 @@ import argparse
 import csv
 import gzip
 import io
+import json
 import os
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -37,6 +44,8 @@ COLUNAS = [
     "prefixo_veiculo", "data_escala", "inicio_viagem_realizado", "fim_viagem_realizado",
     "data_hora_gps", "latitude", "longitude", "id_ponto", "entrada_ponto",
 ]
+COLUNAS_DETECCAO = ["data_hora_gps", "latitude", "longitude", "id_ponto", "entrada_ponto"]
+COLUNAS_VIAGEM = [c for c in COLUNAS if c not in COLUNAS_DETECCAO]
 PREFIXO = "gps-onibus-metropolitano"
 RAIZ = Path(__file__).resolve().parent.parent
 PARTE = 500_000                       # linhas lidas por vez
@@ -68,6 +77,13 @@ def corrigir_coordenada(serie):
     return numero, texto
 
 
+def coordenada_json(serie):
+    """No JSON a coordenada já vem como número: só arredonda, sem tentar corrigir."""
+    numero = pd.to_numeric(serie, errors="coerce").round(6)
+    texto = numero.map(lambda x: "" if pd.isna(x) else f"{x:.6f}".rstrip("0").rstrip("."))
+    return numero, texto
+
+
 def data_iso(serie):
     """'19/09/2026' -> '2026-09-19' (aceita também valores já em AAAA-MM-DD)."""
     br = pd.to_datetime(serie, format="%d/%m/%Y", errors="coerce")
@@ -78,18 +94,72 @@ def data_iso(serie):
 
 # ------------------------------------------------------------------ leitura
 def abrir_entradas(caminho):
-    """Gera (nome, arquivo-texto) para cada CSV dentro do .zip ou o próprio .csv."""
+    """Gera (nome, arquivo-texto) para cada CSV/JSON dentro do .zip ou o próprio .csv/.json."""
     if caminho.suffix.lower() == ".zip":
         with zipfile.ZipFile(caminho) as z:
-            csvs = [n for n in z.namelist() if n.lower().endswith(".csv") and not n.startswith("__MACOSX")]
-            if not csvs:
-                sys.exit(f"ERRO: {caminho.name} não tem nenhum .csv dentro.")
-            for nome in csvs:
+            nomes = [n for n in z.namelist()
+                     if n.lower().endswith((".csv", ".json")) and not n.startswith("__MACOSX")]
+            if not nomes:
+                sys.exit(f"ERRO: {caminho.name} não tem nenhum .csv ou .json dentro.")
+            for nome in nomes:
                 with z.open(nome) as bruto:
                     yield f"{caminho.name} > {nome}", io.TextIOWrapper(bruto, encoding="utf-8-sig", newline="")
     else:
         with open(caminho, encoding="utf-8-sig", newline="") as f:
             yield caminho.name, f
+
+
+def ler_viagens(nome, texto, bloco=4 * 1024 * 1024):
+    """Gera uma viagem por vez da lista "viagens" do JSON, sem carregar o arquivo inteiro."""
+    decodificador = json.JSONDecoder()
+    buf = texto.read(bloco)
+    inicio = re.search(r'"viagens"\s*:\s*\[', buf)
+    if not inicio:
+        sys.exit(f'ERRO em {nome}: não encontrei a lista "viagens" no início do JSON.')
+    pos = inicio.end()
+    while True:
+        while pos < len(buf) and buf[pos] in " \t\r\n,":
+            pos += 1
+        if pos < len(buf) and buf[pos] == "]":
+            return
+        try:
+            if pos >= len(buf):
+                raise ValueError
+            viagem, pos = decodificador.raw_decode(buf, pos)
+        except ValueError:                       # viagem cortada no fim do bloco: lê mais
+            mais = texto.read(bloco)
+            if not mais:
+                sys.exit(f"ERRO em {nome}: o JSON está incompleto ou corrompido. "
+                         "Baixe o arquivo de novo ou peça outro ao órgão.")
+            buf, pos = buf[pos:] + mais, 0
+            continue
+        yield viagem
+
+
+def ler_json(nome, texto):
+    """Gera tabelas de até ~PARTE linhas: uma linha por detecção, colunas iguais às do CSV."""
+    def tabela(linhas):
+        return pd.DataFrame(linhas, columns=COLUNAS, dtype=object)
+
+    def txt(v):
+        if v is None:
+            return ""
+        return str(v).lower() if isinstance(v, bool) else str(v)
+
+    linhas = []
+    for n, viagem in enumerate(ler_viagens(nome, texto), 1):
+        try:
+            fixo = [txt(viagem[c]) for c in COLUNAS_VIAGEM]
+            for d in viagem["deteccoes"]:
+                linhas.append((*fixo, txt(d["data_hora_gps"]), d["latitude"], d["longitude"],
+                               txt(d["id_ponto"]), txt(d["entrada_ponto"])))
+        except KeyError as e:
+            sys.exit(f"ERRO em {nome}: a viagem nº {n} não tem o campo {e}.")
+        if len(linhas) >= PARTE:
+            yield tabela(linhas)
+            linhas = []
+    if linhas:
+        yield tabela(linhas)
 
 
 def listar_entradas(alvo):
@@ -99,9 +169,9 @@ def listar_entradas(alvo):
     if not p.exists():
         sys.exit(f"ERRO: não encontrei {alvo}")
     if p.is_dir():
-        arquivos = sorted(f for f in p.iterdir() if f.suffix.lower() in (".zip", ".csv"))
+        arquivos = sorted(f for f in p.iterdir() if f.suffix.lower() in (".zip", ".csv", ".json"))
         if not arquivos:
-            sys.exit(f"ERRO: nenhum .zip ou .csv em {p}")
+            sys.exit(f"ERRO: nenhum .zip, .csv ou .json em {p}")
         return arquivos
     return [p]
 
@@ -110,7 +180,9 @@ def listar_entradas(alvo):
 def main():
     carregar_env()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("entrada", help="arquivo .zip/.csv recebido ou pasta com vários")
+    ap.add_argument("entrada", nargs="?", default=str(RAIZ / "data"),
+                    help="arquivo .zip/.csv/.json recebido ou pasta com vários (padrão: pasta data/)")
+    ap.add_argument("--manter", action="store_true", help="não apaga o arquivo recebido da pasta data/")
     ap.add_argument("--substituir", action="store_true", help="refaz dias que já têm arquivo preparado")
     ap.add_argument("--forcar", action="store_true",
                     help=f"grava mesmo com mais de {LIMITE_PROBLEMAS:.0%} de linhas com problema")
@@ -118,16 +190,23 @@ def main():
 
     saidas = {}          # dia -> (arquivo gzip aberto, writer, caminho final, caminho parcial)
     contagem = {}        # dia -> linhas
+    origens = {}         # dia -> arquivos recebidos em que o dia aparece
     problemas = {"data_referencia inválida": 0, "latitude fora da RMBH ou vazia": 0,
                  "longitude fora da RMBH ou vazia": 0, "entrada_ponto diferente de true/false": 0}
     total = 0
 
     try:
-        for caminho in listar_entradas(args.entrada):
+        recebidos = listar_entradas(args.entrada)
+        for caminho in recebidos:
             for nome, texto in abrir_entradas(caminho):
                 print(f"Lendo {nome} ...", flush=True)
-                leitor = pd.read_csv(texto, sep=";", dtype=str, keep_default_na=False,
-                                     chunksize=PARTE, quoting=csv.QUOTE_MINIMAL)
+                eh_json = nome.lower().endswith(".json")
+                if eh_json:
+                    leitor = ler_json(nome, texto)
+                else:
+                    leitor = pd.read_csv(texto, sep=";", dtype=str, keep_default_na=False,
+                                         chunksize=PARTE, quoting=csv.QUOTE_MINIMAL)
+                coordenada = coordenada_json if eh_json else corrigir_coordenada
                 for i, df in enumerate(leitor):
                     if i == 0 and list(df.columns) != COLUNAS:
                         falta = [c for c in COLUNAS if c not in df.columns]
@@ -139,8 +218,8 @@ def main():
 
                     df["data_referencia"] = data_iso(df["data_referencia"])
                     df["data_escala"] = data_iso(df["data_escala"])
-                    lat, df["latitude"] = corrigir_coordenada(df["latitude"])
-                    lon, df["longitude"] = corrigir_coordenada(df["longitude"])
+                    lat, df["latitude"] = coordenada(df["latitude"])
+                    lon, df["longitude"] = coordenada(df["longitude"])
 
                     ruim_data = df["data_referencia"] == ""
                     ruim_lat = ~lat.between(*FAIXA_LAT)
@@ -166,6 +245,7 @@ def main():
                             contagem[dia] = 0
                         parte.to_csv(saidas[dia][0], sep=";", index=False, header=False, lineterminator="\n")
                         contagem[dia] += len(parte)
+                        origens.setdefault(dia, set()).add(nome)
                     print(f"   {total:,} linhas".replace(",", "."), flush=True)
     finally:
         for gz, _, _ in saidas.values():
@@ -183,6 +263,13 @@ def main():
     if any(problemas.values()):
         print("  -> coordenadas fora da região foram deixadas em branco; linhas sem data foram descartadas.")
 
+    repetidos = {d: o for d, o in origens.items() if len(o) > 1}
+    if repetidos:
+        print("\nATENÇÃO: dias que vieram em mais de um arquivo (as linhas foram somadas; "
+              "se os arquivos se repetem, há duplicação):")
+        for d in sorted(repetidos):
+            print(f"  {d}: {', '.join(sorted(repetidos[d]))}")
+
     if total == 0 or (total and n_prob / total > LIMITE_PROBLEMAS and not args.forcar):
         for _, _, parcial in saidas.values():
             Path(parcial).unlink(missing_ok=True)
@@ -196,6 +283,14 @@ def main():
     for dia in sorted(saidas):
         final = saidas[dia][1]
         print(f"  {final.relative_to(RAIZ)}  ({final.stat().st_size / 1e6:.1f} MB)")
+    if not args.manter:
+        for caminho in recebidos:
+            if caminho.resolve().parent == (RAIZ / "data").resolve():
+                try:
+                    caminho.unlink()
+                    print(f"\nApagado o arquivo recebido: data/{caminho.name}")
+                except OSError as e:
+                    print(f"\nAVISO: não consegui apagar data/{caminho.name} ({e}). Apague manualmente.")
     print("\nPróximo passo: python scripts/publicar_gps.py   (simulação) e depois com --executar")
 
 

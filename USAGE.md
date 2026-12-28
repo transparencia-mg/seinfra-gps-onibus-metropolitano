@@ -75,17 +75,15 @@ git pull
 
 ### 3. Preparar o arquivo
 
-Um arquivo:
+Copiar o arquivo recebido (`.zip`, com CSV ou JSON dentro) para a pasta `data` do repositório e rodar:
 
 ```bash
-python scripts/preparar_gps.py "/c/Users/SEU_USUARIO/Downloads/NOME_DO_ARQUIVO.zip"
+python scripts/preparar_gps.py
 ```
 
-Vários dias (todos os .zip de uma pasta):
-
-```bash
-python scripts/preparar_gps.py "/c/caminho/da/pasta"
-```
+- Se houver vários arquivos na pasta `data`, todos são preparados. Se um arquivo tiver vários dias, o script separa um arquivo por dia.
+- Quando termina sem erro, o script **apaga da pasta `data` o arquivo recebido**. Por isso, copie (não mova) e guarde o original em outro lugar. Para não apagar, use `--manter`.
+- Nada da pasta `data` vai para o GitHub.
 
 ### 4. Conferir
 
@@ -109,10 +107,27 @@ python scripts/atualizar_github.py
 
 https://dados.mg.gov.br/dataset/gps-onibus-metropolitano
 
-## Corrigir um dia já publicado
+## Publicar o histórico (vários meses)
+
+Fazer um mês por vez, do passo 3 ao 6. Exemplo para janeiro de 2026, com o arquivo já copiado para a pasta `data`:
 
 ```bash
-python scripts/preparar_gps.py "/c/caminho/arquivo_corrigido.zip" --substituir
+python scripts/preparar_gps.py
+python scripts/publicar_gps.py --mes 2026-01
+python scripts/publicar_gps.py --mes 2026-01 --executar
+python scripts/atualizar_github.py
+```
+
+- Conferir no resumo do `preparar_gps.py` se todos os dias do mês aparecem.
+- Se a internet cair ou algum dia falhar, repetir o comando com `--executar`: os dias já publicados são pulados.
+- Depois de conferir no portal, os `.csv.gz` do mês podem ser apagados da pasta `data`.
+
+## Corrigir um dia já publicado
+
+Copiar o arquivo corrigido para a pasta `data` e rodar:
+
+```bash
+python scripts/preparar_gps.py --substituir
 python scripts/publicar_gps.py --so 2026-09-19 --executar
 python scripts/atualizar_github.py
 ```

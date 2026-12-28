@@ -1,3 +1,4 @@
 dpckan==0.1.18
 frictionless==4.40.3
 pandas
+petl==1.7.17

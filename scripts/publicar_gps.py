@@ -246,6 +246,13 @@ def main():
         return
     if not KEY:
         sys.exit("ERRO: CKAN_KEY não encontrada no .env.")
+    try:
+        abriu = subprocess.run(["dpckan", "--help"], capture_output=True).returncode == 0
+    except OSError:
+        abriu = False
+    if not abriu:
+        sys.exit("ERRO: o dpckan não abriu. Nada foi publicado.\n"
+                 "Ative o venv, rode: pip install -r requirements.txt   e tente de novo.")
 
     # ---------- 2. publicação ----------
     falhas = []
@@ -264,6 +271,7 @@ def main():
     for i, (dia, arq, rid, acao) in enumerate(plano, 1):
         nome = f"gps-{dia}"
         print(f"\n[{i}/{len(plano)}] {nome} ({acao})", flush=True)
+        anterior, ok = ler_dp(), False
         try:
             dp = ler_dp()
             dp["resources"] = [r for r in dp["resources"] if r["name"] != nome]
@@ -283,6 +291,9 @@ def main():
         except Exception as e:
             print(f"   ERRO inesperado: {e} - os próximos dias continuam.")
             falhas.append(dia)
+        finally:
+            if not ok:      # não registra como publicado: a próxima execução tenta de novo
+                gravar_dp(anterior)
 
     # grava os IDs dos recursos como estão no portal
     portal = recursos_no_portal() or {}
@@ -308,7 +319,9 @@ def main():
     ok = dpckan("resource", "lista-de-arquivos", "update", remoto["id"]) if remoto \
         else dpckan("resource", "lista-de-arquivos", "create")
     if not ok:
-        print("   ERRO ao publicar a lista de arquivos (os dias foram publicados).")
+        print("   ERRO ao publicar a lista de arquivos.\n"
+              "   Para tentar de novo: python scripts/publicar_gps.py --so AAAA-MM-DD --forcar --executar "
+              "(com qualquer dia que esteja na pasta data/)")
     elif not remoto:
         novo = (recursos_no_portal() or {}).get(LISTA.name)
         if novo:
@@ -319,6 +332,7 @@ def main():
     print(f"\nConcluído. Falhas: {', '.join(falhas) or 'nenhuma'}")
     if falhas:
         print("Rode o mesmo comando de novo: os dias que já foram publicados serão pulados.")
+        return
     print("Próximo passo: python scripts/atualizar_github.py")
 
 

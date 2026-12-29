@@ -26,6 +26,8 @@ Uso (raiz do repositório, venv ativado):
                                                               # em um arquivo de sexta a domingo
   python scripts/publicar_gps.py --remover-repetidos --executar   # EXCLUI esses dias do portal
   python scripts/publicar_gps.py --so-lista            # só IDs e lista de arquivos (publicação interrompida)
+  python scripts/publicar_gps.py --atualizar-descricao --executar   # descrição do conjunto = README.md
+  python scripts/publicar_gps.py --ordenar             # recursos do mais recente para o mais antigo
 """
 import argparse
 import gzip
@@ -278,6 +280,32 @@ def remover_repetidos(executar):
     print("\nConcluído. Próximo passo: python scripts/atualizar_github.py")
 
 
+def ordenar_recursos():
+    """Ordem dos recursos no portal: lista de arquivos, depois os dados do MAIS RECENTE para o mais antigo,
+    e o datapackage.json por último. Não mexe nos arquivos."""
+    try:
+        pacote = api_get(f"package_show?id={CONJUNTO}")
+        if not pacote:
+            return False
+        recursos = pacote["resources"]
+        lista = [r for r in recursos if nome_arquivo(r.get("url")) == LISTA.name]
+        dados = [r for r in recursos if PADRAO.fullmatch(nome_arquivo(r.get("url")))]
+        dados.sort(key=lambda r: PADRAO.fullmatch(nome_arquivo(r.get("url"))).group(1), reverse=True)
+        resto = [r for r in recursos if r not in lista and r not in dados]
+        ordem = [r["id"] for r in lista + dados + resto]
+        if ordem == [r["id"] for r in recursos]:
+            print("Ordem dos recursos: já do mais recente para o mais antigo.")
+            return True
+        api_post("package_resource_reorder", {"id": CONJUNTO, "order": ordem})
+        print("Ordem dos recursos atualizada: lista de arquivos, dados do mais recente para o mais antigo, "
+              "datapackage.json.")
+        return True
+    except Exception as e:
+        print(f"AVISO: não consegui reordenar os recursos ({e}). Rode depois: "
+              f"python scripts/publicar_{'gps'}.py --ordenar")
+        return False
+
+
 def concluir_lista():
     """Termina uma publicação interrompida depois do envio: IDs do portal no datapackage.json + lista de arquivos."""
     conferir_dpckan()
@@ -297,7 +325,49 @@ def concluir_lista():
         print(f"  {n}")
     if not atualizar_lista(portal):
         sys.exit("ERRO ao atualizar a lista de arquivos. Tente de novo em alguns minutos.")
+    ordenar_recursos()
     print("\nConcluído. Próximo passo: commit do datapackage.json no GitHub Desktop")
+
+
+def atualizar_descricao(executar):
+    """Descrição do conjunto = README.md (o mesmo texto que o dpckan usa ao criar o conjunto) e resources_ids =
+    recursos que estão de fato no portal. Não mexe em arquivos, visibilidade nem licença."""
+    readme = RAIZ / "README.md"
+    if not readme.exists():
+        sys.exit("ERRO: README.md não encontrado na raiz do repositório.")
+    try:
+        pacote = api_get(f"package_show?id={CONJUNTO}")
+    except Exception as e:
+        sys.exit(f"ERRO ao consultar o portal: {e}")
+    if pacote is None:
+        sys.exit(f"ERRO: o conjunto {CONJUNTO} não existe no portal.")
+    notas = "\n" + readme.read_text(encoding="utf-8")
+    # resources_ids usa os NOMES do datapackage.json (ex.: gps-2026-11-27-a-2026-11-29), como o dpckan grava;
+    # o "name" que o portal mostra é o título do recurso, por isso o casamento é pelo nome do arquivo na URL
+    por_arquivo = {nome_arquivo(r.get("url")): r["id"] for r in pacote["resources"]}
+    ids = {}
+    for r in ler_dp()["resources"]:
+        rid = por_arquivo.get(Path(r["path"]).name)
+        if rid:
+            ids[r["name"]] = rid
+    dp_json = next((r["id"] for r in pacote["resources"] if r.get("name") == "datapackage.json"), None)
+    if dp_json:
+        ids["datapackage.json"] = dp_json
+    extras = [e for e in pacote.get("extras", []) if e.get("key") != "resources_ids"]
+    extras.append({"key": "resources_ids", "value": json.dumps(ids, ensure_ascii=False)})
+    mudou_txt = (pacote.get("notes") or "").strip() != notas.strip()
+    print(f"Conjunto: {CONJUNTO}")
+    print(f"  descrição: {'será atualizada a partir do README.md' if mudou_txt else 'já igual ao README.md'}")
+    print(f"  resources_ids: {len(ids)} recurso(s) no portal -> {', '.join(sorted(ids))}")
+    if not executar:
+        print("SIMULAÇÃO - nada foi feito. Rode de novo com --executar.")
+        return
+    conferir_dpckan()
+    try:
+        api_post("package_patch", {"id": CONJUNTO, "notes": notas, "extras": extras})
+    except Exception as e:
+        sys.exit(f"ERRO ao atualizar: {e}")
+    print("Concluído: descrição e lista de recursos atualizadas no portal.")
 
 
 # ------------------------------------------------------------------ principal
@@ -313,6 +383,12 @@ def main():
     ap.add_argument("--so-lista", action="store_true",
                     help="não envia arquivos: só grava os IDs do portal no datapackage.json e atualiza a "
                          "lista-de-arquivos.txt (use se a publicação parou depois do envio, ex.: erro 500)")
+    ap.add_argument("--ordenar", action="store_true",
+                    help="não envia arquivos: só ordena os recursos no portal (lista, dados do mais recente para o "
+                         "mais antigo, datapackage.json)")
+    ap.add_argument("--atualizar-descricao", action="store_true",
+                    help="não envia arquivos: atualiza no portal a descrição do conjunto a partir do README.md "
+                         "e o campo resources_ids (lista de recursos)")
     args = ap.parse_args()
 
     if not ORGANIZACAO:
@@ -320,6 +396,13 @@ def main():
     criar_datapackage_se_preciso()
     if args.so_lista:
         concluir_lista()
+        return
+    if args.atualizar_descricao:
+        atualizar_descricao(args.executar)
+        return
+    if args.ordenar:
+        conferir_dpckan()
+        ordenar_recursos()
         return
     if args.remover_repetidos:
         remover_repetidos(args.executar)
@@ -451,6 +534,7 @@ def main():
               "   Para tentar de novo: python scripts/publicar_gps.py --so AAAA-MM-DD --forcar --executar "
               "(com qualquer dia que esteja na pasta data/)")
 
+    ordenar_recursos()
     print(f"\nConcluído. Falhas: {', '.join(falhas) or 'nenhuma'}")
     if falhas:
         print("Rode o mesmo comando de novo: os dias que já foram publicados serão pulados.")

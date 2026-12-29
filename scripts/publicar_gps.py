@@ -25,6 +25,7 @@ Uso (raiz do repositório, venv ativado):
   python scripts/publicar_gps.py --remover-repetidos          # simulação: dias avulsos que já estão
                                                               # em um arquivo de sexta a domingo
   python scripts/publicar_gps.py --remover-repetidos --executar   # EXCLUI esses dias do portal
+  python scripts/publicar_gps.py --so-lista            # só IDs e lista de arquivos (publicação interrompida)
 """
 import argparse
 import gzip
@@ -32,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -181,7 +183,10 @@ def dpckan(*args):
     """Roda o dpckan com o datapackage.json da raiz. Devolve True se deu certo."""
     env = dict(os.environ, CKAN_HOST=HOST, CKAN_KEY=KEY or "")
     cmd = ["dpckan", "--datapackage", "datapackage.json", "--exit-code", *args]
-    return subprocess.run(cmd, cwd=RAIZ, env=env).returncode == 0
+    ok = subprocess.run(cmd, cwd=RAIZ, env=env).returncode == 0
+    # o dpckan apaga a pasta temp/ com 'rm -rf', que não existe no Windows: apaga aqui
+    shutil.rmtree(RAIZ / "temp", ignore_errors=True)
+    return ok
 
 
 def recursos_no_portal():
@@ -273,6 +278,28 @@ def remover_repetidos(executar):
     print("\nConcluído. Próximo passo: python scripts/atualizar_github.py")
 
 
+def concluir_lista():
+    """Termina uma publicação interrompida depois do envio: IDs do portal no datapackage.json + lista de arquivos."""
+    conferir_dpckan()
+    try:
+        portal = recursos_no_portal() or {}
+    except Exception as e:
+        sys.exit(f"ERRO ao consultar o portal: {e}. Espere alguns minutos e tente de novo.")
+    dp = ler_dp()
+    for r in dp["resources"]:
+        remoto = portal.get(Path(r["path"]).name)
+        if remoto:
+            r["id"] = remoto["id"]
+    gravar_dp(dp)
+    no_portal = sorted(n for n in portal if PADRAO.fullmatch(n))
+    print(f"Arquivos no portal ({len(no_portal)}):")
+    for n in no_portal:
+        print(f"  {n}")
+    if not atualizar_lista(portal):
+        sys.exit("ERRO ao atualizar a lista de arquivos. Tente de novo em alguns minutos.")
+    print("\nConcluído. Próximo passo: commit do datapackage.json no GitHub Desktop")
+
+
 # ------------------------------------------------------------------ principal
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -283,11 +310,17 @@ def main():
     ap.add_argument("--remover-repetidos", action="store_true",
                     help="exclui do portal os dias avulsos que já estão em um arquivo de sexta a domingo")
     ap.add_argument("--pausa", type=int, default=3, help="segundos entre envios")
+    ap.add_argument("--so-lista", action="store_true",
+                    help="não envia arquivos: só grava os IDs do portal no datapackage.json e atualiza a "
+                         "lista-de-arquivos.txt (use se a publicação parou depois do envio, ex.: erro 500)")
     args = ap.parse_args()
 
     if not ORGANIZACAO:
         sys.exit("ERRO: OWNER_ORG não definido (linha OWNER_ORG= no .env).")
     criar_datapackage_se_preciso()
+    if args.so_lista:
+        concluir_lista()
+        return
     if args.remover_repetidos:
         remover_repetidos(args.executar)
         return

@@ -38,6 +38,21 @@
       "id": "fc73a6d6-77cb-4c8f-9f63-759d0d0ff675"
     },
     {
+      "name": "gps-2026-10-02-a-2026-10-04",
+      "path": "data/gps-onibus-metropolitano-2026-10-02-a-2026-10-04.csv.gz",
+      "title": "GPS - 02/10/2026 a 04/10/2026 (sexta a domingo)",
+      "description": "Posições de GPS dos ônibus metropolitanos de 02/10/2026 a 04/10/2026 (sexta, sábado e domingo). CSV compactado (.gz), separador ';', UTF-8.",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "compression": "gz",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "schema": "schema.json",
+      "dialect": "dialect.json",
+      "hash": "sha256:bd7b52f06a55c1b1cee418ecc51770c6a6c626a3d1abf56aa02f9c35c7de226a",
+      "id": "237c4cb5-5f1b-48dc-aa48-2664e8232b6c"
+    },
+    {
       "name": "gps-2026-11-27-a-2026-11-29",
       "path": "data/gps-onibus-metropolitano-2026-11-27-a-2026-11-29.csv.gz",
       "title": "GPS - 27/11/2026 a 29/11/2026 (sexta a domingo)",
